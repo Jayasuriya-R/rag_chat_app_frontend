@@ -1,109 +1,96 @@
 'use client';
 
-import { useEffect, useState, FormEvent, ChangeEvent } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   ChatTurn,
   DocItem,
-  clearToken,
-  getToken,
-  isPdfFile,
+  errorMessage,
+  getChatHistory,
   listDocuments,
+  logoutUser,
   sendChat,
-  uploadPdf,
+  uid,
 } from '@/lib/api';
+import { useRequireAuth } from '@/hooks/useAuthGuard';
+import DocumentPanel from '@/components/DocumentPanel';
+import ChatPanel from '@/components/ChatPanel';
 
 export default function HomePage() {
   const router = useRouter();
-  const [docs, setDocs] = useState<DocItem[]>([]);
-  const [selectedDocId, setSelectedDocId] = useState<string>('');
-  const [file, setFile] = useState<File | null>(null);
-  const [uploading, setUploading] = useState(false);
+  const user = useRequireAuth();
+  const authed = user !== null;
 
+  const [docs, setDocs] = useState<DocItem[]>([]);
+  const [selectedDocId, setSelectedDocId] = useState('');
   const [messages, setMessages] = useState<ChatTurn[]>([]);
-  const [question, setQuestion] = useState('');
+  const [loadingHistory, setLoadingHistory] = useState(false);
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState('');
 
-  async function loadDocs() {
+  // Ignore history responses that arrive after the user already switched scope.
+  const historyRequestId = useRef(0);
+
+  // Old versions are hidden; failed and in-progress uploads stay visible so they can be removed.
+  const visibleDocs = docs.filter((d) => d.isActive || d.status !== 'READY');
+
+  const loadDocs = useCallback(async () => {
     try {
-      const items = await listDocuments();
-      setDocs(items);
-      if (items.length > 0 && !selectedDocId) {
-        setSelectedDocId(items[0].id);
-      }
+      setDocs(await listDocuments());
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load documents');
+      setError(errorMessage(err, 'Failed to load documents'));
     }
-  }
+  }, []);
 
   useEffect(() => {
-    if (!getToken()) {
-      router.replace('/login');
-      return;
-    }
-    loadDocs();
-  }, [router]);
+    if (authed) void loadDocs();
+  }, [authed, loadDocs]);
 
-  function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
+  useEffect(() => {
+    if (!authed) return;
+    const requestId = ++historyRequestId.current;
+    setLoadingHistory(true);
+    getChatHistory(selectedDocId || undefined)
+      .then((history) => {
+        if (requestId === historyRequestId.current) setMessages(history);
+      })
+      .catch((err) => {
+        if (requestId === historyRequestId.current) setError(errorMessage(err, 'Failed to load chat history'));
+      })
+      .finally(() => {
+        if (requestId === historyRequestId.current) setLoadingHistory(false);
+      });
+  }, [authed, selectedDocId]);
+
+  async function handleAsk(question: string) {
     setError('');
-    const picked = e.target.files?.[0] ?? null;
-    if (!picked) {
-      setFile(null);
-      return;
-    }
-    if (!isPdfFile(picked)) {
-      e.target.value = '';
-      setFile(null);
-      setError('Strict PDF only: please select a .pdf file.');
-      return;
-    }
-    setFile(picked);
-  }
-
-  async function handleUpload(e: FormEvent) {
-    e.preventDefault();
-    if (!file) return;
-    setError('');
-    setUploading(true);
-    try {
-      await uploadPdf(file);
-      setFile(null);
-      await loadDocs();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Upload failed');
-    } finally {
-      setUploading(false);
-    }
-  }
-
-  async function handleAsk(e: FormEvent) {
-    e.preventDefault();
-    if (!question.trim()) return;
-    setError('');
-
-    const userMsg: ChatTurn = {
-      id: crypto.randomUUID(),
-      role: 'user',
-      content: question.trim(),
-    };
-    setMessages((prev) => [...prev, userMsg]);
-    setQuestion('');
+    setMessages((prev) => [...prev, { id: uid(), role: 'user', content: question }]);
     setAsking(true);
-
     try {
-      const reply = await sendChat(userMsg.content, selectedDocId || undefined);
+      const reply = await sendChat(question, selectedDocId || undefined);
       setMessages((prev) => [...prev, reply]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Chat failed');
+      setError(errorMessage(err, 'Chat failed'));
     } finally {
       setAsking(false);
     }
   }
 
-  function handleLogout() {
-    clearToken();
+  async function handleLogout() {
+    try {
+      await logoutUser();
+    } catch {
+      /* even if the call fails, leave; an expired cookie is rejected by the server anyway */
+    }
     router.push('/login');
+  }
+
+  if (!user) {
+    return (
+      <main className="flex min-h-screen items-center justify-center">
+        <p className="text-sm text-slate-400">Loading...</p>
+      </main>
+    );
   }
 
   return (
@@ -111,7 +98,7 @@ export default function HomePage() {
       <header className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
         <div>
           <h1 className="text-lg font-bold text-slate-900">ViralLens PDF Chat</h1>
-          <p className="text-xs text-slate-500">Strict PDF upload & grounded Q&A</p>
+          <p className="text-xs text-slate-500">Signed in as {user.name}</p>
         </div>
         <button
           onClick={handleLogout}
@@ -121,99 +108,32 @@ export default function HomePage() {
         </button>
       </header>
 
-      {/* Strict PDF Upload */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="mb-3 text-sm font-semibold text-slate-900">Upload PDF Only</h2>
-        <form onSubmit={handleUpload} className="flex flex-wrap items-center gap-3">
-          <input
-            type="file"
-            accept=".pdf,application/pdf"
-            onChange={handleFileChange}
-            className="block text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-50 file:px-3.5 file:py-2 file:text-xs file:font-semibold file:text-blue-700 hover:file:bg-blue-100"
-          />
-          <button
-            type="submit"
-            disabled={!file || uploading}
-            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700 disabled:opacity-50"
-          >
-            {uploading ? 'Uploading...' : 'Upload PDF'}
-          </button>
-        </form>
-
-        {/* Active Document Selector */}
-        <div className="mt-4 flex items-center gap-2.5 text-sm">
-          <label htmlFor="doc-select" className="font-medium text-slate-700">
-            Chat Scope:
-          </label>
-          <select
-            id="doc-select"
-            value={selectedDocId}
-            onChange={(e) => setSelectedDocId(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-          >
-            <option value="">All Documents</option>
-            {docs.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.fileName} (v{d.version})
-              </option>
-            ))}
-          </select>
-        </div>
-      </section>
+      <DocumentPanel
+        docs={visibleDocs}
+        selectedDocId={selectedDocId}
+        onSelect={setSelectedDocId}
+        onChanged={loadDocs}
+      />
 
       {error && (
-        <p className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">
-          {error}
-        </p>
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700"
+        >
+          <span>{error}</span>
+          <button onClick={() => setError('')} aria-label="Dismiss error" className="text-red-500 hover:text-red-700">
+            ✕
+          </button>
+        </div>
       )}
 
-      {/* Chat Box */}
-      <section className="flex h-[440px] flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="space-y-3 overflow-y-auto pr-1">
-          {messages.length === 0 && (
-            <p className="pt-12 text-center text-sm text-slate-400">
-              Upload a PDF and ask a question to get started.
-            </p>
-          )}
-          {messages.map((m) => (
-            <div
-              key={m.id}
-              className={`rounded-xl px-4 py-2.5 text-sm ${
-                m.role === 'user'
-                  ? 'ml-auto max-w-[80%] bg-blue-600 text-white'
-                  : 'mr-auto max-w-[85%] bg-slate-100 text-slate-900'
-              }`}
-            >
-              <p className="whitespace-pre-wrap leading-relaxed">{m.content}</p>
-              {m.citations && m.citations.length > 0 && (
-                <div className="mt-2 border-t border-slate-200 pt-1.5 text-xs text-slate-600">
-                  Sources:{' '}
-                  {m.citations
-                    .map((c) => `[${c.sourceNumber}] ${c.fileName} p.${c.page}`)
-                    .join(' · ')}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-
-        <form onSubmit={handleAsk} className="mt-3 flex gap-2 border-t border-slate-200 pt-3">
-          <input
-            type="text"
-            placeholder="Ask about your PDF..."
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            className="flex-1 rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-          />
-          <button
-            type="submit"
-            disabled={asking || !question.trim()}
-            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700 disabled:opacity-50"
-          >
-            {asking ? 'Thinking...' : 'Send'}
-          </button>
-        </form>
-      </section>
+      <ChatPanel
+        messages={messages}
+        loadingHistory={loadingHistory}
+        asking={asking}
+        hasDocuments={visibleDocs.some((d) => d.status === 'READY')}
+        onAsk={handleAsk}
+      />
     </main>
   );
 }
