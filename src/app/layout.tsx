@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "ViralLens PDF Chat",
+  title: "PDF with your Chat",
   description: "Upload PDFs and chat with your documents",
 };
 
