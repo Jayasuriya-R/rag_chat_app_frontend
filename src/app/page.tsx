@@ -97,7 +97,7 @@ export default function HomePage() {
     <main className="mx-auto max-w-3xl space-y-6 px-4 py-8">
       <header className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
         <div>
-          <h1 className="text-lg font-bold text-slate-900">ViralLens PDF Chat</h1>
+          <h1 className="text-lg font-bold text-slate-900">Chat with your PDF</h1>
           <p className="text-xs text-slate-500">Signed in as {user.name}</p>
         </div>
         <button
